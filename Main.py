@@ -30,17 +30,18 @@ def _required(name: str) -> str:
 
 
 class VerificationView(discord.ui.LayoutView):
-    def __init__(self, cog: "Verification", guild_id: int) -> None:
+    def __init__(self, cog: "Verification", guild_id: int, text: str | None = None) -> None:
         super().__init__(timeout=None)
         verify_url = f"{cog.public_url}/verify/start/{guild_id}"
+        panel_text = text or (
+            "# 🔒 Community Verification\\n"
+            "Verify to stay connected with our community. If this server is ever deleted, "
+            "unavailable, or moved, verified members can receive an invite to our new official "
+            "server so you don't lose your place."
+        )
         self.add_item(
             discord.ui.Container(
-                discord.ui.TextDisplay(
-                    "# 🔒 Community Verification\n"
-                    "Verify to stay connected with our community. If this server is ever deleted, "
-                    "unavailable, or moved, verified members can receive an invite to our new official "
-                    "server so you don't lose your place."
-                ),
+                discord.ui.TextDisplay(panel_text),
                 discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
                 discord.ui.ActionRow(
                     discord.ui.Button(
@@ -54,31 +55,82 @@ class VerificationView(discord.ui.LayoutView):
         )
 
 
-class PullProgress(discord.ui.View):
-    def __init__(self, author_id: int) -> None:
+class PullProgress(discord.ui.LayoutView):
+    """Discord Components V2 progress panel for a server restore pull."""
+
+    def __init__(self, author_id: int, total: int) -> None:
         super().__init__(timeout=None)
         self.author_id = author_id
+        self.total = total
         self.cancelled = asyncio.Event()
 
-    @discord.ui.button(label="Stop Pull", style=discord.ButtonStyle.danger)
-    async def stop_pull(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.progress_display = discord.ui.TextDisplay(
+            self._progress_text(0, 0, 0, 0, "Starting")
+        )
+        self.stop_button = discord.ui.Button(
+            label="Stop Pull",
+            style=discord.ButtonStyle.danger,
+        )
+        self.stop_button.callback = self.stop_pull
+
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay("# Server Restore"),
+                discord.ui.Separator(
+                    visible=True,
+                    spacing=discord.SeparatorSpacing.small,
+                ),
+                self.progress_display,
+                discord.ui.Separator(
+                    visible=True,
+                    spacing=discord.SeparatorSpacing.small,
+                ),
+                discord.ui.ActionRow(self.stop_button),
+            )
+        )
+
+    def _progress_text(
+        self,
+        processed: int,
+        added: int,
+        existing: int,
+        failed: int,
+        state: str = "",
+    ) -> str:
+        percentage = int(processed * 100 / self.total) if self.total else 0
+        filled = int(processed * 12 / self.total) if self.total else 0
+        bar = "▰" * filled + "─" * (12 - filled)
+        status = state or f"{percentage}%"
+        return (
+            f"**Status:** {status}\n"
+            f"**Progress:** {processed:,}/{self.total:,}\n"
+            f"`[{bar}]`\n\n"
+            f"> Added: **{added:,}** | Already in: **{existing:,}** | Failed: **{failed:,}**"
+        )
+
+    async def update_progress(
+        self,
+        processed: int,
+        added: int,
+        existing: int,
+        failed: int,
+        state: str = "",
+    ) -> None:
+        self.progress_display.content = self._progress_text(
+            processed, added, existing, failed, state
+        )
+
+    async def stop_pull(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != self.author_id:
-            await interaction.response.send_message("Only the bot owner who started this pull can stop it.", ephemeral=True)
+            await interaction.response.send_message(
+                "Only the bot owner who started this pull can stop it.",
+                ephemeral=True,
+            )
             return
+
         self.cancelled.set()
-        button.disabled = True
+        self.stop_button.disabled = True
         await interaction.response.edit_message(view=self)
-
-
-def pull_progress_embed(processed: int, total: int, added: int, existing: int, failed: int, state: str = "") -> discord.Embed:
-    percentage = int(processed * 100 / total) if total else 0
-    filled = int(processed * 12 / total) if total else 0
-    bar = "▰" * filled + "─" * (12 - filled)
-    return discord.Embed(
-        title=f"Server Restore - {state or str(percentage) + '%'}",
-        description=f"**Progress:** {processed}/{total}\n`[{bar}]`\n\n> Added: **{added}** | Already in: **{existing}** | Failed: **{failed}**",
-        colour=0x000000,
-    )
 
 
 class Verification(commands.Cog):
@@ -114,6 +166,12 @@ class Verification(commands.Cog):
             CREATE TABLE IF NOT EXISTS verification_settings(
                 guild_id INTEGER PRIMARY KEY,
                 role_id INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS verification_panels(
+                guild_id INTEGER PRIMARY KEY,
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                panel_text TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS oauth_states(
                 state TEXT PRIMARY KEY,
@@ -374,7 +432,7 @@ class Verification(commands.Cog):
         for offset in range(0, len(description), 1900):
             await ctx.send(description[offset:offset + 1900], allowed_mentions=discord.AllowedMentions.none())
 
-    @commands.command(name="verifysend")
+    @commands.group(name="verify", aliases=["verifysend"], invoke_without_command=True)
     @commands.guild_only()
     async def verify_send(self, ctx: commands.Context, channel: discord.TextChannel | None = None, role: discord.Role | None = None) -> None:
         if not self._can_manage(ctx) and not await self.is_verification_owner(ctx.author):
@@ -393,8 +451,78 @@ class Verification(commands.Cog):
         if ctx.guild.me is None or role >= ctx.guild.me.top_role:
             raise commands.CheckFailure("The verification role must be below my top role.")
         await self._set_role(ctx.guild.id, role.id)
-        await channel.send(view=VerificationView(self, ctx.guild.id), allowed_mentions=discord.AllowedMentions.none())
+        default_panel_text = (
+            "# 🔒 Community Verification\\n"
+            "Verify to stay connected with our community. If this server is ever deleted, "
+            "unavailable, or moved, verified members can receive an invite to our new official "
+            "server so you don't lose your place."
+        )
+        # Keep this guild's customized text when its panel is re-sent.
+        assert self.db
+        async with self.db.execute(
+            "SELECT panel_text FROM verification_panels WHERE guild_id=?",
+            (ctx.guild.id,),
+        ) as cursor:
+            saved_text = await cursor.fetchone()
+        panel_text = str(saved_text[0]) if saved_text else default_panel_text
+        panel_message = await channel.send(
+            view=VerificationView(self, ctx.guild.id, panel_text),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        assert self.db
+        async with self._db_lock:
+            await self.db.execute(
+                "INSERT OR REPLACE INTO verification_panels(guild_id, channel_id, message_id, panel_text) VALUES(?, ?, ?, ?)",
+                (ctx.guild.id, channel.id, panel_message.id, panel_text),
+            )
+            await self.db.commit()
         await ctx.message.add_reaction("👍")
+
+
+    @verify.command(name="edit")
+    @commands.guild_only()
+    async def verify_edit(self, ctx: commands.Context, *, text: str) -> None:
+        """Edit the text shown in this server's existing verification panel."""
+        if not self._can_manage(ctx) and not await self.is_verification_owner(ctx.author):
+            raise commands.MissingPermissions(["manage_guild"])
+        text = text.strip()
+        if not text:
+            raise commands.BadArgument("Provide the new verification panel text.")
+        if len(text) > 3900:
+            raise commands.BadArgument("Verification panel text must be 3,900 characters or fewer.")
+
+        assert self.db
+        async with self.db.execute(
+            "SELECT channel_id, message_id FROM verification_panels WHERE guild_id=?",
+            (ctx.guild.id,),
+        ) as cursor:
+            panel = await cursor.fetchone()
+        if not panel:
+            raise commands.BadArgument("No saved verification panel was found. Run `-verify` first.")
+
+        channel = ctx.guild.get_channel(int(panel[0]))
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(int(panel[0]))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                raise commands.BadArgument("I can't access the channel containing the verification panel.")
+
+        try:
+            panel_message = await channel.fetch_message(int(panel[1]))
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            raise commands.BadArgument("I couldn't find the saved verification panel. Run `-verify` to send a new one.")
+
+        await panel_message.edit(
+            view=VerificationView(self, ctx.guild.id, text),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        async with self._db_lock:
+            await self.db.execute(
+                "UPDATE verification_panels SET panel_text=? WHERE guild_id=?",
+                (text, ctx.guild.id),
+            )
+            await self.db.commit()
+        await ctx.reply("Verification panel text updated.", mention_author=False)
 
     @commands.command(name="pull")
     @commands.guild_only()
@@ -425,13 +553,13 @@ class Verification(commands.Cog):
         if not rows:
             return await ctx.send("No OAuth-verified users are saved yet.")
 
-        view = PullProgress(ctx.author.id)
+        view = PullProgress(ctx.author.id, len(rows))
         self._pulls[ctx.guild.id] = view
         added = existing = failed = processed = 0
         message = None
         last_update = time.monotonic()
         try:
-            message = await ctx.send(embed=pull_progress_embed(0, len(rows), 0, 0, 0), view=view)
+            message = await ctx.send(view=view, allowed_mentions=discord.AllowedMentions.none())
             for row in rows:
                 if view.cancelled.is_set():
                     break
@@ -451,13 +579,19 @@ class Verification(commands.Cog):
                     failed += 1
                 processed += 1
                 if time.monotonic() - last_update >= 3:
-                    await message.edit(embed=pull_progress_embed(processed, len(rows), added, existing, failed), view=view)
+                    await view.update_progress(processed, added, existing, failed)
+                    await message.edit(view=view)
                     last_update = time.monotonic()
                 try:
                     await asyncio.wait_for(view.cancelled.wait(), timeout=0.25)
                 except asyncio.TimeoutError:
                     pass
-            await message.edit(embed=pull_progress_embed(processed, len(rows), added, existing, failed, "Stopped" if view.cancelled.is_set() else "Complete"), view=None)
+            await view.update_progress(
+                processed, added, existing, failed,
+                "Stopped" if view.cancelled.is_set() else "Complete",
+            )
+            view.stop_button.disabled = True
+            await message.edit(view=view)
         finally:
             self._pulls.pop(ctx.guild.id, None)
             view.stop()
