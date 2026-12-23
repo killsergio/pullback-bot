@@ -479,7 +479,7 @@ class Verification(commands.Cog):
         await ctx.message.add_reaction("👍")
 
 
-    @verify.command(name="edit")
+    @verify_send.command(name="edit")
     @commands.guild_only()
     async def verify_edit(self, ctx: commands.Context, *, text: str) -> None:
         """Edit the text shown in this server's existing verification panel."""
