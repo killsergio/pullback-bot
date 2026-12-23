@@ -34,7 +34,7 @@ class VerificationView(discord.ui.LayoutView):
         super().__init__(timeout=None)
         verify_url = f"{cog.public_url}/verify/start/{guild_id}"
         panel_text = text or (
-            "# 🔒 Community Verification\\n"
+            "# 🔒 Community Verification\n"
             "Verify to stay connected with our community. If this server is ever deleted, "
             "unavailable, or moved, verified members can receive an invite to our new official "
             "server so you don't lose your place."
