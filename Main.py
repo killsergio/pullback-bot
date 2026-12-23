@@ -464,7 +464,7 @@ class Verification(commands.Cog):
             (ctx.guild.id,),
         ) as cursor:
             saved_text = await cursor.fetchone()
-        panel_text = str(saved_text[0]) if saved_text else default_panel_text
+        panel_text = str(saved_text[0]).replace("\\n", "\n") if saved_text else default_panel_text
         panel_message = await channel.send(
             view=VerificationView(self, ctx.guild.id, panel_text),
             allowed_mentions=discord.AllowedMentions.none(),
@@ -485,7 +485,7 @@ class Verification(commands.Cog):
         """Edit the text shown in this server's existing verification panel."""
         if not self._can_manage(ctx) and not await self.is_verification_owner(ctx.author):
             raise commands.MissingPermissions(["manage_guild"])
-        text = text.strip()
+        text = text.replace("\\n", "\n").strip()
         if not text:
             raise commands.BadArgument("Provide the new verification panel text.")
         if len(text) > 3900:
