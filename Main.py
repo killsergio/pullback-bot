@@ -34,7 +34,7 @@ class VerificationView(discord.ui.LayoutView):
         super().__init__(timeout=None)
         verify_url = f"{cog.public_url}/verify/start/{guild_id}"
         panel_text = text or (
-            "# 🔒 Community Verification\n"
+            "# <a:1276608433155735623:1574820868205453362> Community Verification\n"
             "Verify to stay connected with our community. If this server is ever deleted, "
             "unavailable, or moved, verified members can receive an invite to our new official "
             "server so you don't lose your place."
@@ -452,7 +452,7 @@ class Verification(commands.Cog):
             raise commands.CheckFailure("The verification role must be below my top role.")
         await self._set_role(ctx.guild.id, role.id)
         default_panel_text = (
-            "# 🔒 Community Verification\\n"
+            "# <a:1276608433155735623:1574820868205453362> Community Verification\\n"
             "Verify to stay connected with our community. If this server is ever deleted, "
             "unavailable, or moved, verified members can receive an invite to our new official "
             "server so you don't lose your place."
