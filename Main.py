@@ -134,14 +134,14 @@ class PullProgress(discord.ui.LayoutView):
 
 
 class PullListView(discord.ui.LayoutView):
-    """Paginated Components V2 list of saved verified Discord accounts."""
+    """Paginated, organized Components V2 list of saved verified Discord accounts."""
 
     def __init__(self, owner_id: int, users: list[tuple[str, int, str]]) -> None:
         super().__init__(timeout=180)
         self.owner_id = owner_id
         self.users = users
         self.page = 0
-        self.per_page = 7
+        self.per_page = 6
         self._render()
 
     @property
@@ -151,13 +151,15 @@ class PullListView(discord.ui.LayoutView):
     def _render(self) -> None:
         self.clear_items()
         start = self.page * self.per_page
-        page_users = self.users[start:start + self.per_page]
+        end = min(start + self.per_page, len(self.users))
+        page_users = self.users[start:end]
 
         children = [
             discord.ui.TextDisplay("## Pull List"),
             discord.ui.TextDisplay(
-                f"**Saved accounts:** `{len(self.users):,}`  •  "
-                f"**Page:** `{self.page + 1}/{self.page_count}`"
+                f"**{len(self.users):,}** saved accounts"
+                f"  •  Showing **{start + 1}–{end}**"
+                f"  •  Page **{self.page + 1}/{self.page_count}**"
             ),
             discord.ui.Separator(
                 visible=True,
@@ -165,37 +167,51 @@ class PullListView(discord.ui.LayoutView):
             ),
         ]
 
-        for username, user_id, avatar_url in page_users:
+        for index, (username, user_id, avatar_url) in enumerate(page_users, start=start + 1):
+            safe_username = discord.utils.escape_markdown(username)
             children.append(
                 discord.ui.Section(
                     discord.ui.TextDisplay(
-                        f"**{discord.utils.escape_markdown(username)}**\n"
-                        f"`{user_id}`"
+                        f"**`{index:02}`  {safe_username}**\n"
+                        f"**Discord ID**  `{user_id}`"
                     ),
                     accessory=discord.ui.Thumbnail(avatar_url),
                 )
             )
-
-        previous_button = discord.ui.Button(
-            label="Previous",
-            style=discord.ButtonStyle.secondary,
-            disabled=self.page <= 0,
-        )
-        next_button = discord.ui.Button(
-            label="Next",
-            style=discord.ButtonStyle.secondary,
-            disabled=self.page >= self.page_count - 1,
-        )
-        previous_button.callback = self.previous_page
-        next_button.callback = self.next_page
+            if index != end:
+                children.append(
+                    discord.ui.Separator(
+                        visible=True,
+                        spacing=discord.SeparatorSpacing.small,
+                    )
+                )
 
         children.extend([
             discord.ui.Separator(
                 visible=True,
                 spacing=discord.SeparatorSpacing.small,
             ),
-            discord.ui.ActionRow(previous_button, next_button),
+            discord.ui.TextDisplay(
+                "-# Use the arrows below to browse saved verified accounts."
+            ),
         ])
+
+        previous_button = discord.ui.Button(
+            label="Previous",
+            emoji="◀️",
+            style=discord.ButtonStyle.secondary,
+            disabled=self.page <= 0,
+        )
+        next_button = discord.ui.Button(
+            label="Next",
+            emoji="▶️",
+            style=discord.ButtonStyle.secondary,
+            disabled=self.page >= self.page_count - 1,
+        )
+        previous_button.callback = self.previous_page
+        next_button.callback = self.next_page
+
+        children.append(discord.ui.ActionRow(previous_button, next_button))
         self.add_item(discord.ui.Container(*children))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -509,10 +525,10 @@ class Verification(commands.Cog):
         await self._send_owner_panel(
             ctx,
             "# Verification Owners",
-            "Manage who can access verification-owner commands.\\n\\n"
-            "**Commands**\\n"
-            "`-vowner add @user` — Add a verification owner.\\n"
-            "`-vowner remove @user` — Remove an additional verification owner.\\n"
+            "Manage who can access verification-owner commands.\n\n"
+            "**Commands**\n"
+            "`-vowner add @user` — Add a verification owner.\n"
+            "`-vowner remove @user` — Remove an additional verification owner.\n"
             "`-vowner list` — View additional verification owners.",
         )
 
@@ -580,13 +596,13 @@ class Verification(commands.Cog):
         for entry in entries:
             extra = len(entry) + (1 if current else 0)
             if current and current_length + extra > 3500:
-                chunks.append("\\n".join(current))
+                chunks.append("\n".join(current))
                 current = []
                 current_length = 0
             current.append(entry)
             current_length += len(entry) + (1 if len(current) > 1 else 0)
         if current:
-            chunks.append("\\n".join(current))
+            chunks.append("\n".join(current))
 
         for index, chunk in enumerate(chunks, start=1):
             title = "# Verification Owners"
@@ -626,7 +642,7 @@ class Verification(commands.Cog):
             (ctx.guild.id,),
         ) as cursor:
             saved_text = await cursor.fetchone()
-        panel_text = str(saved_text[0]).replace("\\n", "\n") if saved_text else default_panel_text
+        panel_text = str(saved_text[0]).replace("\n", "\n") if saved_text else default_panel_text
         panel_message = await channel.send(
             view=VerificationView(self, ctx.guild.id, panel_text),
             allowed_mentions=discord.AllowedMentions.none(),
@@ -647,7 +663,7 @@ class Verification(commands.Cog):
         """Edit the text shown in this server's existing verification panel."""
         if not self._can_manage(ctx) and not await self.is_verification_owner(ctx.author):
             raise commands.MissingPermissions(["manage_guild"])
-        text = text.replace("\\n", "\n").strip()
+        text = text.replace("\n", "\n").strip()
         if not text:
             raise commands.BadArgument("Provide the new verification panel text.")
         if len(text) > 3900:
