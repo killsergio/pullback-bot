@@ -34,7 +34,7 @@ class VerificationView(discord.ui.LayoutView):
         super().__init__(timeout=None)
         verify_url = f"{cog.public_url}/verify/start/{guild_id}"
         panel_text = text or (
-            "# <a:1276608433155735623:1574820868205453362> Community Verification\n"
+            "## <:rules:1585006538341482576>  Community Verification\n\n"
             "Verify to stay connected with our community. If this server is ever deleted, "
             "unavailable, or moved, verified members can receive an invite to our new official "
             "server so you don't lose your place."
@@ -131,6 +131,23 @@ class PullProgress(discord.ui.LayoutView):
         self.cancelled.set()
         self.stop_button.disabled = True
         await interaction.response.edit_message(view=self)
+
+
+class VerificationOwnerPanel(discord.ui.LayoutView):
+    """Clean Components V2 response panel for verification-owner commands."""
+
+    def __init__(self, title: str, body: str) -> None:
+        super().__init__(timeout=None)
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(title),
+                discord.ui.Separator(
+                    visible=True,
+                    spacing=discord.SeparatorSpacing.small,
+                ),
+                discord.ui.TextDisplay(body),
+            )
+        )
 
 
 class Verification(commands.Cog):
@@ -395,10 +412,24 @@ class Verification(commands.Cog):
         if not await self.is_verification_owner(ctx.author):
             raise commands.NotOwner("Only verification bot owners can use this command.")
 
+    async def _send_owner_panel(self, ctx, title: str, body: str) -> None:
+        await ctx.send(
+            view=VerificationOwnerPanel(title, body),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
     @commands.group(name="verifyowner", aliases=["vowner"], invoke_without_command=True)
     async def verify_owner(self, ctx):
         await self.require_verification_owner(ctx)
-        await ctx.send("Use `verifyowner add @user`, `verifyowner remove @user`, or `verifyowner list`.")
+        await self._send_owner_panel(
+            ctx,
+            "# Verification Owners",
+            "Manage who can access verification-owner commands.\\n\\n"
+            "**Commands**\\n"
+            "`-vowner add @user` — Add a verification owner.\\n"
+            "`-vowner remove @user` — Remove an additional verification owner.\\n"
+            "`-vowner list` — View additional verification owners.",
+        )
 
     @verify_owner.command(name="add")
     async def verify_owner_add(self, ctx, user: discord.User):
@@ -407,30 +438,76 @@ class Verification(commands.Cog):
             raise commands.BadArgument("Choose a human user.")
         assert self.db
         async with self._db_lock:
-            await self.db.execute("INSERT OR IGNORE INTO verification_owners(user_id,added_by) VALUES(?,?)", (user.id, ctx.author.id))
+            await self.db.execute(
+                "INSERT OR IGNORE INTO verification_owners(user_id,added_by) VALUES(?,?)",
+                (user.id, ctx.author.id),
+            )
             await self.db.commit()
-        await ctx.send(f"<:approve:1556620985640165396> Added {user.mention} as a verification bot owner.", allowed_mentions=discord.AllowedMentions.none())
+        await self._send_owner_panel(
+            ctx,
+            "# <:approve:1556620985640165396> Verification Owner Added",
+            f"{user.mention} can now access verification-owner commands.",
+        )
 
     @verify_owner.command(name="remove")
     async def verify_owner_remove(self, ctx, user: discord.User):
         await self.require_verification_owner(ctx)
         assert self.db
         async with self._db_lock:
-            cursor = await self.db.execute("DELETE FROM verification_owners WHERE user_id=?", (user.id,))
+            cursor = await self.db.execute(
+                "DELETE FROM verification_owners WHERE user_id=?",
+                (user.id,),
+            )
             removed = cursor.rowcount > 0
             await self.db.commit()
-        text = f"Removed {user.mention} from additional verification owners." if removed else "That user isn't an additional verification owner. Configured owners must be removed from the host configuration."
-        await ctx.send(text, allowed_mentions=discord.AllowedMentions.none())
+
+        if removed:
+            title = "# <:approve:1556620985640165396> Verification Owner Removed"
+            body = f"{user.mention} was removed from the additional verification owners."
+        else:
+            title = "# ⚠️ Verification Owner Not Found"
+            body = (
+                "That user isn't an additional verification owner. "
+                "Owners configured through the host configuration must be removed there."
+            )
+        await self._send_owner_panel(ctx, title, body)
 
     @verify_owner.command(name="list")
     async def verify_owner_list(self, ctx):
         await self.require_verification_owner(ctx)
         assert self.db
-        async with self.db.execute("SELECT user_id FROM verification_owners ORDER BY user_id") as cursor:
+        async with self.db.execute(
+            "SELECT user_id FROM verification_owners ORDER BY user_id"
+        ) as cursor:
             rows = await cursor.fetchall()
-        description = "\n".join(f"<@{row[0]}> (`{row[0]}`)" for row in rows) or "No additional owners."
-        for offset in range(0, len(description), 1900):
-            await ctx.send(description[offset:offset + 1900], allowed_mentions=discord.AllowedMentions.none())
+
+        entries = [
+            f"> <@{row[0]}> • `{row[0]}`"
+            for row in rows
+        ]
+        if not entries:
+            entries = ["No additional verification owners have been added."]
+
+        # Keep each Components V2 TextDisplay safely below Discord's content limit.
+        chunks = []
+        current = []
+        current_length = 0
+        for entry in entries:
+            extra = len(entry) + (1 if current else 0)
+            if current and current_length + extra > 3500:
+                chunks.append("\\n".join(current))
+                current = []
+                current_length = 0
+            current.append(entry)
+            current_length += len(entry) + (1 if len(current) > 1 else 0)
+        if current:
+            chunks.append("\\n".join(current))
+
+        for index, chunk in enumerate(chunks, start=1):
+            title = "# Verification Owners"
+            if len(chunks) > 1:
+                title += f" · Page {index}/{len(chunks)}"
+            await self._send_owner_panel(ctx, title, chunk)
 
     @commands.group(name="verify", aliases=["verifysend"], invoke_without_command=True)
     @commands.guild_only()
@@ -452,7 +529,7 @@ class Verification(commands.Cog):
             raise commands.CheckFailure("The verification role must be below my top role.")
         await self._set_role(ctx.guild.id, role.id)
         default_panel_text = (
-            "# <a:1276608433155735623:1574820868205453362> Community Verification\\n"
+            "## <:rules:1585006538341482576>  Community Verification\n\n"
             "Verify to stay connected with our community. If this server is ever deleted, "
             "unavailable, or moved, verified members can receive an invite to our new official "
             "server so you don't lose your place."
