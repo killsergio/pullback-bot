@@ -176,7 +176,7 @@ class PullListView(discord.ui.LayoutView):
                         f"**`{index:02}` {safe_username}** "
                         f"<:left:1575008785162838138> "
                         f"**{safe_display_name}** "
-                        f"<:right:1575008795573096589>\\n"
+                        f"<:right:1575008795573096589>\n"
                         f"**Discord ID**  `{user_id}`"
                     ),
                     accessory=discord.ui.Thumbnail(avatar_url),
@@ -756,22 +756,50 @@ class Verification(commands.Cog):
 
             semaphore = asyncio.Semaphore(5)
 
-            # Profile details are saved during OAuth verification, so listing
-            # accounts needs one local database read and no per-user Discord API calls.
-            profiles = []
-            for row in saved_rows:
+            async def load_profile(row) -> tuple[str, str, int, str]:
                 user_id = int(row[0])
-                cached_user = self.bot.get_user(user_id)
-                username = row[1] or (cached_user.name if cached_user else "Unknown User")
-                display_name = row[2] or (
-                    (cached_user.global_name or cached_user.name)
-                    if cached_user else username
+                username = row[1]
+                display_name = row[2]
+                avatar_url = row[3]
+
+                # Use saved profile data first. Older records have empty cache
+                # columns, so fetch those profiles from Discord concurrently.
+                if not username or not display_name or not avatar_url:
+                    user = self.bot.get_user(user_id)
+                    if user is None:
+                        try:
+                            async with semaphore:
+                                user = await self.bot.fetch_user(user_id)
+                        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                            user = None
+
+                    if user is not None:
+                        username = user.name
+                        display_name = user.global_name or user.name
+                        avatar_url = user.display_avatar.with_size(128).url
+                        async with self._db_lock:
+                            await self.db.execute(
+                                """UPDATE verified_users
+                                   SET username=?, display_name=?, avatar_url=?
+                                   WHERE user_id=?""",
+                                (username, display_name, avatar_url, user_id),
+                            )
+                            await self.db.commit()
+                    else:
+                        username = username or "Unknown User"
+                        display_name = display_name or username
+                        avatar_url = avatar_url or (
+                            f"https://cdn.discordapp.com/embed/avatars/{(user_id >> 22) % 6}.png"
+                        )
+
+                return (
+                    username or "Unknown User",
+                    display_name or username or "Unknown User",
+                    user_id,
+                    avatar_url or f"https://cdn.discordapp.com/embed/avatars/{(user_id >> 22) % 6}.png",
                 )
-                avatar_url = row[3] or (
-                    cached_user.display_avatar.url if cached_user
-                    else f"https://cdn.discordapp.com/embed/avatars/{(user_id >> 22) % 6}.png"
-                )
-                profiles.append((username, display_name, user_id, avatar_url))
+
+            profiles = await asyncio.gather(*(load_profile(row) for row in saved_rows))
             view = PullListView(ctx.author.id, profiles)
             return await ctx.send(
                 view=view,
