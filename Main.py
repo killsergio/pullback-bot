@@ -173,10 +173,7 @@ class PullListView(discord.ui.LayoutView):
             children.append(
                 discord.ui.Section(
                     discord.ui.TextDisplay(
-                        f"**`{index:02}` {safe_username}** "
-                        f"<:left:1575008785162838138> "
-                        f"**{safe_display_name}** "
-                        f"<:right:1575008795573096589>\n"
+                        f"**`{index:02}` {safe_username} | {safe_display_name}**\n"
                         f"**Discord ID**  `{user_id}`"
                     ),
                     accessory=discord.ui.Thumbnail(avatar_url),
@@ -202,13 +199,13 @@ class PullListView(discord.ui.LayoutView):
 
         previous_button = discord.ui.Button(
             label="Previous",
-            emoji="◀️",
+            emoji="<:left:1575008785162838138>",
             style=discord.ButtonStyle.secondary,
             disabled=self.page <= 0,
         )
         next_button = discord.ui.Button(
             label="Next",
-            emoji="▶️",
+            emoji="<:right:1575008795573096589>",
             style=discord.ButtonStyle.secondary,
             disabled=self.page >= self.page_count - 1,
         )
