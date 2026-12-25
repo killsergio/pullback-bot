@@ -136,7 +136,7 @@ class PullProgress(discord.ui.LayoutView):
 class PullListView(discord.ui.LayoutView):
     """Paginated, organized Components V2 list of saved verified Discord accounts."""
 
-    def __init__(self, owner_id: int, users: list[tuple[str, int, str]]) -> None:
+    def __init__(self, owner_id: int, users: list[tuple[str, str, int, str]]) -> None:
         super().__init__(timeout=180)
         self.owner_id = owner_id
         self.users = users
@@ -167,12 +167,16 @@ class PullListView(discord.ui.LayoutView):
             ),
         ]
 
-        for index, (username, user_id, avatar_url) in enumerate(page_users, start=start + 1):
+        for index, (username, display_name, user_id, avatar_url) in enumerate(page_users, start=start + 1):
             safe_username = discord.utils.escape_markdown(username)
+            safe_display_name = discord.utils.escape_markdown(display_name)
             children.append(
                 discord.ui.Section(
                     discord.ui.TextDisplay(
-                        f"**`{index:02}`  {safe_username}**\n"
+                        f"**`{index:02}` {safe_username}** "
+                        f"<:left:1575008785162838138> "
+                        f"**{safe_display_name}** "
+                        f"<:right:1575008795573096589>\\n"
                         f"**Discord ID**  `{user_id}`"
                     ),
                     accessory=discord.ui.Thumbnail(avatar_url),
@@ -301,10 +305,21 @@ class Verification(commands.Cog):
                 access_token TEXT NOT NULL,
                 refresh_token TEXT NOT NULL,
                 expires_at INTEGER NOT NULL,
-                verified_at INTEGER NOT NULL
+                verified_at INTEGER NOT NULL,
+                username TEXT,
+                display_name TEXT,
+                avatar_url TEXT
             );
             """
         )
+        # Migrate existing databases without interrupting existing verified users.
+        async with self.db.execute("PRAGMA table_info(verified_users)") as cursor:
+            verified_columns = {row[1] for row in await cursor.fetchall()}
+        for column_name in ("username", "display_name", "avatar_url"):
+            if column_name not in verified_columns:
+                await self.db.execute(
+                    f"ALTER TABLE verified_users ADD COLUMN {column_name} TEXT"
+                )
         await self.db.commit()
         self.web_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
         await self._start_web_server()
@@ -401,7 +416,7 @@ class Verification(commands.Cog):
             token_data = await self._exchange_code(code)
             user = await self._oauth_user(token_data["access_token"])
             user_id = int(user["id"])
-            await self._save_verified_user(user_id, token_data)
+            await self._save_verified_user(user_id, token_data, user)
             await self._give_role(guild_id, user_id)
         except (KeyError, aiohttp.ClientError, discord.HTTPException, RuntimeError, ValueError) as exc:
             # Never reveal OAuth data or tokens to the browser.
@@ -430,18 +445,37 @@ class Verification(commands.Cog):
             response.raise_for_status()
             return await response.json()
 
-    async def _save_verified_user(self, user_id: int, data: dict) -> None:
+    async def _save_verified_user(
+        self, user_id: int, data: dict, profile: dict | None = None
+    ) -> None:
         assert self.db
+        profile = profile or {}
+        username = profile.get("username") or "Unknown User"
+        display_name = profile.get("global_name") or username
+        avatar_hash = profile.get("avatar")
+        if avatar_hash:
+            avatar_url = (
+                f"https://cdn.discordapp.com/avatars/{user_id}/{avatar_hash}.png?size=128"
+            )
+        else:
+            default_avatar = (user_id >> 22) % 6
+            avatar_url = f"https://cdn.discordapp.com/embed/avatars/{default_avatar}.png"
+
         async with self._db_lock:
             await self.db.execute(
-                """INSERT OR REPLACE INTO verified_users(user_id, access_token, refresh_token, expires_at, verified_at)
-                   VALUES(?, ?, ?, ?, ?)""",
+                """INSERT OR REPLACE INTO verified_users(
+                       user_id, access_token, refresh_token, expires_at, verified_at,
+                       username, display_name, avatar_url
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     user_id,
                     data["access_token"],
                     data.get("refresh_token", ""),
                     int(time.time()) + int(data.get("expires_in", 0)),
                     int(time.time()),
+                    username,
+                    display_name,
+                    avatar_url,
                 ),
             )
             await self.db.commit()
@@ -711,7 +745,9 @@ class Verification(commands.Cog):
         assert self.db
         if target and target.casefold() == "list":
             async with self.db.execute(
-                "SELECT user_id FROM verified_users ORDER BY verified_at DESC, user_id ASC"
+                """SELECT user_id, username, display_name, avatar_url
+                   FROM verified_users
+                   ORDER BY verified_at DESC, user_id ASC"""
             ) as cursor:
                 saved_rows = await cursor.fetchall()
 
@@ -720,28 +756,22 @@ class Verification(commands.Cog):
 
             semaphore = asyncio.Semaphore(5)
 
-            async def get_profile(raw_user_id: int) -> tuple[str, int, str]:
-                user_id = int(raw_user_id)
-                user = self.bot.get_user(user_id)
-                if user is None:
-                    try:
-                        async with semaphore:
-                            user = await self.bot.fetch_user(user_id)
-                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                        user = None
-
-                if user is None:
-                    username = "Unknown User"
-                    avatar_url = "https://cdn.discordapp.com/embed/avatars/0.png"
-                else:
-                    username = user.name
-                    avatar_url = user.display_avatar.url
-
-                return username, user_id, avatar_url
-
-            profiles = await asyncio.gather(
-                *(get_profile(row[0]) for row in saved_rows)
-            )
+            # Profile details are saved during OAuth verification, so listing
+            # accounts needs one local database read and no per-user Discord API calls.
+            profiles = []
+            for row in saved_rows:
+                user_id = int(row[0])
+                cached_user = self.bot.get_user(user_id)
+                username = row[1] or (cached_user.name if cached_user else "Unknown User")
+                display_name = row[2] or (
+                    (cached_user.global_name or cached_user.name)
+                    if cached_user else username
+                )
+                avatar_url = row[3] or (
+                    cached_user.display_avatar.url if cached_user
+                    else f"https://cdn.discordapp.com/embed/avatars/{(user_id >> 22) % 6}.png"
+                )
+                profiles.append((username, display_name, user_id, avatar_url))
             view = PullListView(ctx.author.id, profiles)
             return await ctx.send(
                 view=view,
