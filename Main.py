@@ -46,7 +46,7 @@ class VerificationView(discord.ui.LayoutView):
                 discord.ui.ActionRow(
                     discord.ui.Button(
                         label="Authenticate via Discord",
-                        emoji="✅",
+                        emoji="<a:1276608433155735623:1574820868205453362>",
                         style=discord.ButtonStyle.link,
                         url=verify_url,
                     )
@@ -130,6 +130,91 @@ class PullProgress(discord.ui.LayoutView):
 
         self.cancelled.set()
         self.stop_button.disabled = True
+        await interaction.response.edit_message(view=self)
+
+
+class PullListView(discord.ui.LayoutView):
+    """Paginated Components V2 list of saved verified Discord accounts."""
+
+    def __init__(self, owner_id: int, users: list[tuple[str, int, str]]) -> None:
+        super().__init__(timeout=180)
+        self.owner_id = owner_id
+        self.users = users
+        self.page = 0
+        self.per_page = 7
+        self._render()
+
+    @property
+    def page_count(self) -> int:
+        return max(1, (len(self.users) + self.per_page - 1) // self.per_page)
+
+    def _render(self) -> None:
+        self.clear_items()
+        start = self.page * self.per_page
+        page_users = self.users[start:start + self.per_page]
+
+        children = [
+            discord.ui.TextDisplay("## Pull List"),
+            discord.ui.TextDisplay(
+                f"**Saved accounts:** `{len(self.users):,}`  •  "
+                f"**Page:** `{self.page + 1}/{self.page_count}`"
+            ),
+            discord.ui.Separator(
+                visible=True,
+                spacing=discord.SeparatorSpacing.small,
+            ),
+        ]
+
+        for username, user_id, avatar_url in page_users:
+            children.append(
+                discord.ui.Section(
+                    discord.ui.TextDisplay(
+                        f"**{discord.utils.escape_markdown(username)}**\n"
+                        f"`{user_id}`"
+                    ),
+                    accessory=discord.ui.Thumbnail(avatar_url),
+                )
+            )
+
+        previous_button = discord.ui.Button(
+            label="Previous",
+            style=discord.ButtonStyle.secondary,
+            disabled=self.page <= 0,
+        )
+        next_button = discord.ui.Button(
+            label="Next",
+            style=discord.ButtonStyle.secondary,
+            disabled=self.page >= self.page_count - 1,
+        )
+        previous_button.callback = self.previous_page
+        next_button.callback = self.next_page
+
+        children.extend([
+            discord.ui.Separator(
+                visible=True,
+                spacing=discord.SeparatorSpacing.small,
+            ),
+            discord.ui.ActionRow(previous_button, next_button),
+        ])
+        self.add_item(discord.ui.Container(*children))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "Only the person who opened this pull list can change pages.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def previous_page(self, interaction: discord.Interaction) -> None:
+        self.page = max(0, self.page - 1)
+        self._render()
+        await interaction.response.edit_message(view=self)
+
+    async def next_page(self, interaction: discord.Interaction) -> None:
+        self.page = min(self.page_count - 1, self.page + 1)
+        self._render()
         await interaction.response.edit_message(view=self)
 
 
@@ -609,9 +694,43 @@ class Verification(commands.Cog):
             raise commands.NotOwner("Only bot owners can use pull.")
         assert self.db
         if target and target.casefold() == "list":
-            async with self.db.execute("SELECT COUNT(*) FROM verified_users") as cursor:
-                row = await cursor.fetchone()
-            return await ctx.send(f"**{row[0]:,}** saved verified users in the pull list.")
+            async with self.db.execute(
+                "SELECT user_id FROM verified_users ORDER BY verified_at DESC, user_id ASC"
+            ) as cursor:
+                saved_rows = await cursor.fetchall()
+
+            if not saved_rows:
+                return await ctx.send("The pull list is empty. No verified users are saved yet.")
+
+            semaphore = asyncio.Semaphore(5)
+
+            async def get_profile(raw_user_id: int) -> tuple[str, int, str]:
+                user_id = int(raw_user_id)
+                user = self.bot.get_user(user_id)
+                if user is None:
+                    try:
+                        async with semaphore:
+                            user = await self.bot.fetch_user(user_id)
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                        user = None
+
+                if user is None:
+                    username = "Unknown User"
+                    avatar_url = "https://cdn.discordapp.com/embed/avatars/0.png"
+                else:
+                    username = user.name
+                    avatar_url = user.display_avatar.url
+
+                return username, user_id, avatar_url
+
+            profiles = await asyncio.gather(
+                *(get_profile(row[0]) for row in saved_rows)
+            )
+            view = PullListView(ctx.author.id, profiles)
+            return await ctx.send(
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
         if ctx.guild.id in self._pulls:
             raise commands.BadArgument("A pull is already running in this server.")
         role_id = await self._role_id(ctx.guild.id)
